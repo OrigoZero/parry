@@ -435,6 +435,42 @@ impl Compound {
     /// none.
     #[cfg(feature = "dim3")]
     #[allow(clippy::type_complexity)]
+    /// Whether the face of part `part` with `corners` (in the compound's frame) lies inside
+    /// another part: every corner inside it or on its surface, and the face's centroid strictly
+    /// inside it. Such a face is where two overlapping parts reach into each other, not the
+    /// union's outline.
+    #[cfg(feature = "dim3")]
+    fn face_inside_sibling(&self, part: usize, corners: &[Vector]) -> bool {
+        use crate::query::PointQuery;
+
+        if corners.is_empty() {
+            return false;
+        }
+        // Float noise on a corner that lies on a sibling's surface stays far below this, and
+        // any real overlap stays far above it.
+        let tolerance = self.aabb.extents().max_element() * 1.0e-5;
+        let centroid = corners.iter().copied().sum::<Vector>() / corners.len() as Real;
+        let mut face_box = Aabb::new_invalid();
+        for corner in corners {
+            face_box.take_point(*corner);
+        }
+        self.shapes
+            .iter()
+            .zip(self.aabbs.iter())
+            .enumerate()
+            .filter(|(other, (_, aabb))| {
+                *other != part && aabb.loosened(tolerance).contains(&face_box)
+            })
+            .any(|(_, ((pose, shape), _))| {
+                let inside = shape.project_point(pose, centroid, false);
+                inside.is_inside
+                    && (inside.point - centroid).length() > tolerance
+                    && corners
+                        .iter()
+                        .all(|corner| shape.distance_to_point(pose, *corner, true) <= tolerance)
+            })
+    }
+
     fn part_faces(&self) -> Vec<Option<Vec<(Vector, Vec<Vector>)>>> {
         self.shapes
             .iter()
@@ -483,10 +519,12 @@ impl Compound {
     /// Builds the normal cones every part may report contacts in, from the surface of the union
     /// rather than from each part's own faces.
     ///
-    /// A face two parts share is a cut, so it is dropped, and each edge of a surviving face opens
-    /// towards the boundary face across it, which a cut may have left in another part. That closes
-    /// the corner where a surface runs into a cut -- the ledge a body would otherwise catch on --
-    /// without closing one the cut merely passes through.
+    /// A face two parts share is a cut, so it is dropped, and so is a face lying inside a sibling
+    /// part, where two parts overlap rather than meet (the parts of a convex decomposition reach
+    /// a little past the cut between them). Each edge of a surviving face opens towards the
+    /// boundary face across it, which a cut may have left in another part. That closes the corner
+    /// where a surface runs into a cut -- the ledge a body would otherwise catch on -- without
+    /// closing one the cut merely passes through.
     #[cfg(feature = "dim3")]
     fn compute_pseudo_normals(&mut self, weld_tolerance: Real) {
         let part_faces = self.part_faces();
@@ -534,17 +572,21 @@ impl Compound {
         }
 
         // Per part, whether each face lies on the union's outline rather than being a cut two
-        // parts share.
+        // parts share or a face buried in a sibling part.
         let is_boundary: Vec<Option<Vec<bool>>> = vertex_ids
             .iter()
-            .map(|ids| {
+            .zip(part_faces.iter())
+            .enumerate()
+            .map(|(part, (ids, faces))| {
                 Some(
                     ids.as_ref()?
                         .iter()
-                        .map(|face| {
+                        .zip(faces.as_ref()?.iter())
+                        .map(|(face, (_, corners))| {
                             parts_sharing_face
                                 .get(&face_key(face))
                                 .is_none_or(|parts| *parts <= 1)
+                                && !self.face_inside_sibling(part, corners)
                         })
                         .collect(),
                 )
@@ -2046,5 +2088,54 @@ mod dim3_test {
         // A direction the outline genuinely faces is left alone.
         let kept = wedge.project_local_normal(ramp).expect("faces the outline");
         assert!((kept - ramp).length() < 1.0e-4, "moved to {kept:?}");
+    }
+
+    /// Two slabs of one floor that reach 0.1 past each other, as the parts of a convex
+    /// decomposition do across the cut between them.
+    fn overlapping_slabs() -> Compound {
+        let slab = |x0: Real, x1: Real| {
+            let corners: Vec<Vector> = [x0, x1]
+                .into_iter()
+                .flat_map(|x| {
+                    [(-1.0, -1.0), (-1.0, 1.0), (0.0, -1.0), (0.0, 1.0)]
+                        .map(|(y, z)| Vector::new(x, y, z))
+                })
+                .collect();
+            (
+                Pose::IDENTITY,
+                SharedShape::convex_hull(&corners).expect("convex slab"),
+            )
+        };
+        let mut compound = Compound::new(vec![slab(-2.0, 0.1), slab(-0.1, 2.0)]);
+        compound.set_flags(CompoundFlags::FIX_INTERNAL_EDGES, None);
+        compound
+    }
+
+    /// The end face of each slab lies inside the other, so it is no surface of the union and
+    /// each slab keeps its five others.
+    #[test]
+    fn a_face_buried_in_a_sibling_part_is_dropped() {
+        let compound = overlapping_slabs();
+        for part in 0..2 {
+            let cones = compound.part_normal_constraints(part).expect("polyhedron");
+            assert_eq!(cones.boundary_faces.len(), 5, "part {part}");
+        }
+    }
+
+    /// A body sliding along the floor meets the top edge of the slab it slides onto, inside the
+    /// other slab; the edge's cone holds the normal to the top face, so there is no ledge.
+    #[test]
+    fn the_edge_of_a_buried_face_holds_the_floor_normal() {
+        use crate::query::details::NormalConstraints;
+
+        let compound = overlapping_slabs();
+        let ahead = compound.part_normal_constraints(1).expect("polyhedron");
+        let clamped = ahead
+            .project_local_normal(Vector::new(-0.6, 0.8, 0.0))
+            .expect("the edge direction faces the outline");
+        assert!(
+            (clamped - Vector::Y).length() < 1.0e-4,
+            "clamped to {clamped:?}"
+        );
     }
 }
