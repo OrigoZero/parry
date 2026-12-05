@@ -738,10 +738,84 @@ impl VHACD {
         }
 
         parts.append(&mut input_parts);
+        Self::merge_down_to(params, &mut parts);
         self.voxel_parts = parts;
 
         for part in &mut self.voxel_parts {
             part.intersections = intersections.clone();
+        }
+    }
+
+    /// Merges parts two at a time, cheapest first, until at most `params.max_convex_hulls`
+    /// remain.
+    ///
+    /// The descent runs one level deeper than the requested count needs, so it can end with up
+    /// to twice as many parts as asked for. Merging two parts costs the volume the convex hull
+    /// of both adds beyond the volumes of their own hulls: the concavity the merged part takes
+    /// on. Two parts meet on the same voxel grid, so a merged part is the two parts' voxels
+    /// together.
+    fn merge_down_to(params: &VHACDParameters, parts: &mut Vec<VoxelSet>) {
+        let max = params.max_convex_hulls.max(1) as usize;
+        if parts.len() <= max {
+            return;
+        }
+        let sampling = params.convex_hull_downsampling;
+        let mut hulls: Vec<ConvexHull> = parts
+            .iter()
+            .map(|part| part.compute_convex_hull(sampling))
+            .collect();
+        let mut volumes: Vec<Real> = hulls.iter().map(|hull| compute_volume(hull)).collect();
+        let merged = |a: &ConvexHull, b: &ConvexHull| -> ConvexHull {
+            let mut points = hull_points(a).to_vec();
+            points.extend_from_slice(hull_points(b));
+            convex_hull(&points)
+        };
+        // costs[i][j] for j < i: the cost of merging parts i and j.
+        let mut costs: Vec<Vec<Real>> = (0..parts.len())
+            .map(|i| {
+                (0..i)
+                    .map(|j| {
+                        compute_volume(&merged(&hulls[i], &hulls[j])) - volumes[i] - volumes[j]
+                    })
+                    .collect()
+            })
+            .collect();
+
+        while parts.len() > max {
+            let mut best = (1, 0);
+            let mut best_cost = Real::MAX;
+            for (i, row) in costs.iter().enumerate() {
+                for (j, cost) in row.iter().enumerate() {
+                    if *cost < best_cost {
+                        best_cost = *cost;
+                        best = (i, j);
+                    }
+                }
+            }
+            let (i, j) = best;
+            // `i > j`, so removing `i` first leaves `j` where it is.
+            let taken = parts.remove(i);
+            let taken_hull = hulls.remove(i);
+            let _ = volumes.remove(i);
+            let _ = costs.remove(i);
+            for row in costs.iter_mut().skip(i) {
+                let _ = row.remove(i);
+            }
+            parts[j].voxels.extend_from_slice(&taken.voxels);
+            parts[j].compute_bb();
+            hulls[j] = merged(&hulls[j], &taken_hull);
+            volumes[j] = compute_volume(&hulls[j]);
+            for k in 0..parts.len() {
+                if k == j {
+                    continue;
+                }
+                let cost = compute_volume(&merged(&hulls[j], &hulls[k])) - volumes[j] - volumes[k];
+                if k < j {
+                    costs[j][k] = cost;
+                } else {
+                    costs[k][j] = cost;
+                }
+            }
         }
     }
 
@@ -1197,6 +1271,16 @@ fn convex_hull(vertices: &[Vector]) -> (Vec<Vector>, Vec<[u32; DIM]>) {
     } else {
         (Vec::new(), Vec::new())
     }
+}
+
+#[cfg(feature = "dim2")]
+fn hull_points(hull: &ConvexHull) -> &[Vector] {
+    hull
+}
+
+#[cfg(feature = "dim3")]
+fn hull_points(hull: &ConvexHull) -> &[Vector] {
+    &hull.0
 }
 
 #[cfg(feature = "dim2")]
