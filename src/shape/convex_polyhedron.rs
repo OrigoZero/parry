@@ -941,6 +941,57 @@ impl SupportMap for ConvexPolyhedron {
     }
 }
 
+/// The indices, in the face's own winding, of the corners of the largest quadrilateral that four
+/// of a convex face's `count` vertices make: every vertex for a face of four or fewer.
+///
+/// A [`PolygonalFeature`] holds at most four vertices, and a contact is clipped against the
+/// polygon they span. A face of more vertices (the cap of a turned shape, the flat side of a
+/// convex decomposition's part) is stood for by the four that cover most of it, so the contact
+/// points spread across the face and a body resting on it stands on its whole width.
+fn largest_quad(count: usize, normal: Vector, vertex: impl Fn(usize) -> Vector) -> arrayvec::ArrayVec<usize, 4> {
+    let mut out = arrayvec::ArrayVec::new();
+    if count <= 4 {
+        out.extend(0..count);
+        return out;
+    }
+    // Twice the area of the triangle a, b, c.
+    let area = |a: usize, b: usize, c: usize| (vertex(b) - vertex(a)).cross(vertex(c) - vertex(a)).dot(normal).abs();
+    let mut best = Real::MIN;
+    let mut corners = [0, 1, 2, 3];
+    for i in 0..count {
+        // For each diagonal (i, k), the farthest vertex on either side of it: along a convex
+        // chain the height over the diagonal rises to one peak, so each side's pointer only
+        // moves forward as k does.
+        let mut j = i + 1;
+        let mut l = i + 3;
+        for k in i + 2..i + count - 1 {
+            if j >= k {
+                j = k - 1;
+            }
+            while j + 1 < k && area(i % count, (j + 1) % count, k % count) >= area(i % count, j % count, k % count) {
+                j += 1;
+            }
+            if l <= k {
+                l = k + 1;
+            }
+            while l + 1 < i + count && area(k % count, (l + 1) % count, i % count) >= area(k % count, l % count, i % count) {
+                l += 1;
+            }
+            let quad = area(i % count, j % count, k % count) + area(k % count, l % count, i % count);
+            if quad > best {
+                best = quad;
+                corners = [i, j, k, l];
+            }
+        }
+    }
+    let mut sorted = corners.map(|c| c % count);
+    // Keep the face's winding: start from the smallest index and go round.
+    let start = sorted.iter().enumerate().min_by_key(|(_, c)| **c).map_or(0, |(at, _)| at);
+    sorted.rotate_left(start);
+    out.extend(sorted);
+    out
+}
+
 impl PolygonalFeatureMap for ConvexPolyhedron {
     fn local_support_feature(&self, dir: Vector, out_feature: &mut PolygonalFeature) {
         let mut best_fid = 0;
@@ -956,23 +1007,21 @@ impl PolygonalFeatureMap for ConvexPolyhedron {
         }
 
         let face = &self.faces[best_fid];
-        let i1 = face.first_vertex_or_edge;
-        // TODO: if there are more than 4 vertices, we need to select four vertices that maximize the area.
-        let num_vertices = face.num_vertices_or_edges.min(4);
-        let i2 = i1 + num_vertices;
+        let first = face.first_vertex_or_edge as usize;
+        let count = face.num_vertices_or_edges as usize;
+        let vids = &self.vertices_adj_to_face[first..first + count];
+        let eids = &self.edges_adj_to_face[first..first + count];
+        let chosen = largest_quad(count, face.normal, |i| self.points[vids[i] as usize]);
+        let num_vertices = chosen.len().min(count);
 
-        for (i, (vid, eid)) in self.vertices_adj_to_face[i1 as usize..i2 as usize]
-            .iter()
-            .zip(self.edges_adj_to_face[i1 as usize..i2 as usize].iter())
-            .enumerate()
-        {
-            out_feature.vertices[i] = self.points[*vid as usize];
-            out_feature.vids[i] = PackedFeatureId::vertex(*vid);
-            out_feature.eids[i] = PackedFeatureId::edge(*eid);
+        for (slot, &i) in chosen.iter().take(num_vertices).enumerate() {
+            out_feature.vertices[slot] = self.points[vids[i] as usize];
+            out_feature.vids[slot] = PackedFeatureId::vertex(vids[i]);
+            out_feature.eids[slot] = PackedFeatureId::edge(eids[i]);
         }
 
         out_feature.fid = PackedFeatureId::face(best_fid as u32);
-        out_feature.num_vertices = num_vertices as usize;
+        out_feature.num_vertices = num_vertices;
     }
 
     fn is_convex_polyhedron(&self) -> bool {
