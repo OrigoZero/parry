@@ -176,6 +176,37 @@ pub struct ConvexPolyhedron {
 }
 
 impl ConvexPolyhedron {
+    /// An approximation of the memory usage (in bytes) for this struct plus
+    /// the memory it allocates dynamically.
+    pub fn total_memory_size(&self) -> usize {
+        size_of::<Self>() + self.heap_memory_size()
+    }
+
+    /// The memory dynamically allocated by this struct: each of its vectors
+    /// at its capacity.
+    pub fn heap_memory_size(&self) -> usize {
+        // NOTE: if a new field is added to `Self`, adjust this function result.
+        let Self {
+            points,
+            vertices,
+            faces,
+            edges,
+            faces_adj_to_vertex,
+            edges_adj_to_vertex,
+            edges_adj_to_face,
+            vertices_adj_to_face,
+        } = self;
+        points.capacity() * size_of::<Vector>()
+            + vertices.capacity() * size_of::<Vertex>()
+            + faces.capacity() * size_of::<Face>()
+            + edges.capacity() * size_of::<Edge>()
+            + (faces_adj_to_vertex.capacity()
+                + edges_adj_to_vertex.capacity()
+                + edges_adj_to_face.capacity()
+                + vertices_adj_to_face.capacity())
+                * size_of::<u32>()
+    }
+
     /// Creates a new convex polyhedron from an arbitrary set of points by computing their convex hull.
     ///
     /// This is the most flexible constructor - it automatically computes the **convex hull** of the
