@@ -20,6 +20,10 @@ impl WorkspaceData for VoxelsShapeContactManifoldsWorkspace<3> {
     fn clone_dyn(&self) -> Box<dyn WorkspaceData> {
         Box::new(self.clone())
     }
+
+    fn heap_memory_size(&self) -> usize {
+        self.sub_detectors_heap_memory_size()
+    }
 }
 
 /// Computes the contact manifold between voxels and a composite shape, both represented as a `Shape` trait-object.

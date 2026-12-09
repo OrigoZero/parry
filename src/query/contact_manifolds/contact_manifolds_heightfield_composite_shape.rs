@@ -179,4 +179,13 @@ impl WorkspaceData for HeightFieldCompositeShapeContactManifoldsWorkspace {
     fn clone_dyn(&self) -> Box<dyn WorkspaceData> {
         Box::new(self.clone())
     }
+
+    fn heap_memory_size(&self) -> usize {
+        // NOTE: if a new field is added to `Self`, adjust this function result.
+        let Self { timestamp: _, sub_detectors } = self;
+        super::contact_manifolds_workspace::hash_table_memory_size(
+            sub_detectors.capacity(),
+            size_of::<((u32, u32), SubDetector)>(),
+        )
+    }
 }

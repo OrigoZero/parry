@@ -98,6 +98,25 @@ pub trait WorkspaceData: DowncastSync {
 
     /// Clones `self`.
     fn clone_dyn(&self) -> Box<dyn WorkspaceData>;
+
+    /// The memory dynamically allocated by this workspace: its tables and
+    /// buffers at their capacity.
+    fn heap_memory_size(&self) -> usize;
+}
+
+/// The bytes a hash table of `capacity` entries of `entry` bytes allocates:
+/// its buckets (the next power of two holding `capacity` at a load of 7/8),
+/// each with its entry and one control byte.
+pub(crate) fn hash_table_memory_size(capacity: usize, entry: usize) -> usize {
+    if capacity == 0 {
+        return 0;
+    }
+    let buckets = if capacity < 8 {
+        (capacity + 1).next_power_of_two()
+    } else {
+        (capacity * 8 / 7).next_power_of_two()
+    };
+    buckets * (entry + 1) + 16
 }
 
 impl_downcast!(sync WorkspaceData);
