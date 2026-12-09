@@ -46,6 +46,16 @@ pub struct VoxelsShapeContactManifoldsWorkspace<const N: usize> {
 }
 
 impl<const N: usize> VoxelsShapeContactManifoldsWorkspace<N> {
+    /// The memory its table of sub-detectors allocates.
+    pub(crate) fn sub_detectors_heap_memory_size(&self) -> usize {
+        // NOTE: if a new field is added to `Self`, adjust this function result.
+        let Self { timestamp: _, sub_detectors } = self;
+        super::contact_manifolds_workspace::hash_table_memory_size(
+            sub_detectors.capacity(),
+            size_of::<(VoxelsWorkspaceKey<N>, VoxelsShapeSubDetector)>(),
+        )
+    }
+
     /// A new empty workspace for collision-detection against voxels shape.
     pub fn new() -> Self {
         Self::default()
@@ -78,6 +88,10 @@ impl WorkspaceData for VoxelsShapeContactManifoldsWorkspace<2> {
 
     fn clone_dyn(&self) -> Box<dyn WorkspaceData> {
         Box::new(self.clone())
+    }
+
+    fn heap_memory_size(&self) -> usize {
+        self.sub_detectors_heap_memory_size()
     }
 }
 

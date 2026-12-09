@@ -243,4 +243,14 @@ impl WorkspaceData for TriMeshShapeContactManifoldsWorkspace {
     fn clone_dyn(&self) -> Box<dyn WorkspaceData> {
         Box::new(self.clone())
     }
+
+    fn heap_memory_size(&self) -> usize {
+        // NOTE: if a new field is added to `Self`, adjust this function result.
+        let Self {
+            interferences,
+            local_aabb2: _,
+            old_interferences,
+        } = self;
+        (interferences.capacity() + old_interferences.capacity()) * size_of::<u32>()
+    }
 }

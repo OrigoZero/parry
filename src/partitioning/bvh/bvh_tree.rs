@@ -143,6 +143,28 @@ pub struct BvhWorkspace {
     pub(super) traversal_stack: Vec<u32>,
 }
 
+impl BvhWorkspace {
+    /// The memory dynamically allocated by this workspace: each of its
+    /// buffers at its capacity.
+    pub fn heap_memory_size(&self) -> usize {
+        // NOTE: if a new field is added to `Self`, adjust this function result.
+        let Self {
+            refit_tmp,
+            rebuild_leaves,
+            optimization_roots,
+            queue,
+            dequeue,
+            traversal_stack,
+        } = self;
+        refit_tmp.0.capacity() * size_of::<BvhNodeWide>()
+            + rebuild_leaves.capacity() * size_of::<BvhNode>()
+            + optimization_roots.capacity() * size_of::<u32>()
+            + queue.capacity() * size_of::<BvhOptimizationHeapEntry>()
+            + dequeue.capacity() * size_of::<u32>()
+            + traversal_stack.capacity() * size_of::<u32>()
+    }
+}
+
 /// A piece of data packing state flags as well as leaf counts for a BVH tree node.
 #[derive(Default, Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
