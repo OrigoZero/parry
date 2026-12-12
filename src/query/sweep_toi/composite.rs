@@ -13,10 +13,17 @@ use crate::shape::{Shape, TypedShape};
 #[cfg(feature = "dim2")]
 use crate::shape::{PolylineFlags, Segment};
 #[cfg(feature = "dim3")]
-use crate::shape::{TriMeshFlags, Triangle};
+use crate::query::contact_manifolds::NormalConstraints;
+#[cfg(feature = "dim3")]
+use crate::shape::{TriMeshFlags, Triangle, TrianglePseudoNormals};
 
 /// Fraction of the fast shape’s minimum extent used for the initial-overlap fallback sphere.
 pub const CORE_FRACTION: Real = 0.25;
+
+/// How far, as one minus the cosine of the angle between them, a hit's normal may lie from the
+/// normal its triangle's normal cone gives it and still count as inside the cone.
+#[cfg(feature = "dim3")]
+const INTERNAL_EDGE_ANGLE_TOLERANCE: Real = 1.0e-4;
 
 /// Parameters describing the fast (moving) shape for a composite TOI query.
 #[derive(Copy, Clone)]
@@ -34,6 +41,9 @@ pub struct SweepCompositeFastShape<'a, 'b> {
 
 struct CompositeToiContext<'a, 'b> {
     fast: SweepCompositeFastShape<'a, 'b>,
+    // Pose of the composite, whose local frame the element normal constraints are stated in.
+    #[cfg_attr(feature = "dim2", allow(dead_code))]
+    composite_pose: Pose,
     // Centroid of the moving shape at the sweep endpoints, in the composite’s local frame.
     local_centroid1: Vector,
     local_centroid2: Vector,
@@ -50,6 +60,76 @@ impl CompositeToiContext<'_, '_> {
     /// Runs the convex TOI of the moving shape against one composite element and keeps the
     /// earliest hit, with a fallback-sphere retry on initial overlap.
     fn toi_against_element(&mut self, element_proxy: &ToiProxy, element_sweep: &Sweep) {
+        if let Some(output) = self.element_hit(element_proxy, element_sweep) {
+            self.max_fraction = output.fraction;
+            self.best = Some(output);
+        }
+    }
+
+    /// Like [`Self::toi_against_element`], for a triangle whose neighbours' surface its
+    /// `constraints` (its pseudo-normals) state: a hit on an edge or vertex the triangle shares
+    /// with that surface, met along a normal outside the triangle's normal cone, is passed over
+    /// when the moving shape comes no nearer, along the normal the cone gives it, than it
+    /// started. Such a hit is the internal edge of a surface the shape already rests or slides
+    /// on, the contact the same constraints correct; the search goes on past it, so a real
+    /// obstacle later in the sweep still stops the shape.
+    #[cfg(feature = "dim3")]
+    fn toi_against_triangle(
+        &mut self,
+        triangle: &Triangle,
+        constraints: Option<TrianglePseudoNormals>,
+        element_sweep: &Sweep,
+    ) {
+        let proxy = ToiProxy::from_array([triangle.a, triangle.b, triangle.c], 0.0);
+        let Some(output) = self.element_hit(&proxy, element_sweep) else {
+            return;
+        };
+        if let Some(constraints) = constraints {
+            if self.is_internal_edge_hit(triangle, &constraints, &output) {
+                return;
+            }
+        }
+        self.max_fraction = output.fraction;
+        self.best = Some(output);
+    }
+
+    /// Whether `output`, a hit on `triangle`, is met along a normal outside the triangle's
+    /// normal cone while the moving shape's centroid, measured along the normal the cone gives
+    /// it from the triangle's plane, stands within a linear slop of where it started.
+    #[cfg(feature = "dim3")]
+    fn is_internal_edge_hit(
+        &self,
+        triangle: &Triangle,
+        constraints: &TrianglePseudoNormals,
+        output: &SweepToiOutput,
+    ) -> bool {
+        let local_normal = self.composite_pose.rotation.inverse() * output.normal;
+        let Some(local_normal) = local_normal.try_normalize() else {
+            return false;
+        };
+        let Some(corrected) = constraints.project_local_normal(local_normal) else {
+            return false;
+        };
+        let Some(corrected) = corrected.try_normalize() else {
+            return false;
+        };
+        if corrected.dot(local_normal) >= 1.0 - INTERNAL_EDGE_ANGLE_TOLERANCE {
+            return false;
+        }
+        let centroid_at_hit = self.composite_pose.inverse_transform_point(
+            self.fast
+                .sweep
+                .transform_at(output.fraction)
+                .transform_point(self.fast.local_centroid),
+        );
+        let start = corrected.dot(self.local_centroid1 - triangle.a);
+        let at_hit = corrected.dot(centroid_at_hit - triangle.a);
+        at_hit >= start - self.linear_slop
+    }
+
+    /// The earliest hit of the moving shape on one composite element before `max_fraction`,
+    /// with a fallback-sphere retry on initial overlap.
+    fn element_hit(&self, element_proxy: &ToiProxy, element_sweep: &Sweep) -> Option<SweepToiOutput> {
         let output = sweep_time_of_impact(
             element_proxy,
             element_sweep,
@@ -60,30 +140,27 @@ impl CompositeToiContext<'_, '_> {
         );
 
         if 0.0 < output.fraction && output.fraction < self.max_fraction {
-            self.max_fraction = output.fraction;
-            self.best = Some(output);
-        } else if output.fraction == 0.0 {
-            // Fallback to the TOI of a small ball around the fast shape centroid.
-            #[cfg(feature = "dim2")]
-            let radius = self.fallback_radius;
-            #[cfg(feature = "dim3")]
-            let radius = self.fallback_radius + self.linear_slop;
-
-            let fallback_proxy = ToiProxy::point(self.fast.local_centroid, radius);
-            let output = sweep_time_of_impact(
-                element_proxy,
-                element_sweep,
-                &fallback_proxy,
-                self.fast.sweep,
-                self.max_fraction,
-                self.linear_slop,
-            );
-
-            if 0.0 < output.fraction && output.fraction < self.max_fraction {
-                self.max_fraction = output.fraction;
-                self.best = Some(output);
-            }
+            return Some(output);
         }
+        if output.fraction != 0.0 {
+            return None;
+        }
+        // Fallback to the TOI of a small ball around the fast shape centroid.
+        #[cfg(feature = "dim2")]
+        let radius = self.fallback_radius;
+        #[cfg(feature = "dim3")]
+        let radius = self.fallback_radius + self.linear_slop;
+
+        let fallback_proxy = ToiProxy::point(self.fast.local_centroid, radius);
+        let output = sweep_time_of_impact(
+            element_proxy,
+            element_sweep,
+            &fallback_proxy,
+            self.fast.sweep,
+            self.max_fraction,
+            self.linear_slop,
+        );
+        (0.0 < output.fraction && output.fraction < self.max_fraction).then_some(output)
     }
 
     /// One-sided early-out for a 2D chain segment.
@@ -192,6 +269,7 @@ pub fn sweep_time_of_impact_composite(
 
     let mut context = CompositeToiContext {
         fast,
+        composite_pose: *composite_pose,
         local_centroid1: composite_pose.inverse_transform_point(centroid_world1),
         local_centroid2: composite_pose.inverse_transform_point(centroid_world2),
         fallback_radius,
@@ -216,8 +294,8 @@ pub fn sweep_time_of_impact_composite(
                 if context.one_sided_early_out(&triangle) {
                     continue;
                 }
-                let proxy = ToiProxy::from_array([triangle.a, triangle.b, triangle.c], 0.0);
-                context.toi_against_element(&proxy, &composite_sweep);
+                let constraints = mesh.triangle_normal_constraints(tri_id);
+                context.toi_against_triangle(&triangle, constraints, &composite_sweep);
             }
         }
         #[cfg(feature = "dim2")]
@@ -253,10 +331,10 @@ pub fn sweep_time_of_impact_composite(
                 }
             });
             #[cfg(feature = "dim3")]
-            heightfield.map_elements_in_local_aabb(&local_aabb, &mut |_, triangle| {
+            heightfield.map_elements_in_local_aabb(&local_aabb, &mut |id, triangle| {
                 if !context.one_sided_early_out(triangle) {
-                    let proxy = ToiProxy::from_array([triangle.a, triangle.b, triangle.c], 0.0);
-                    context.toi_against_element(&proxy, &composite_sweep);
+                    let constraints = heightfield.triangle_normal_constraints(id);
+                    context.toi_against_triangle(triangle, constraints, &composite_sweep);
                 }
             });
         }
