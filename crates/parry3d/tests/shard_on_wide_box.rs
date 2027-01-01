@@ -1,5 +1,5 @@
 //! A hull sunk a little into a wide box touches it at the vertex that is deepest in it, however
-//! wide the box is.
+//! wide the box is, and a hull sunk in across an edge stands on both faces of it.
 
 use parry3d::math::{Pose, Rotation, Vector};
 use parry3d::query::details::contact_manifold_pfm_pfm_shapes;
@@ -89,4 +89,70 @@ fn a_shard_sunk_into_a_wide_floor_touches_it_at_its_deepest_vertex() {
             );
         }
     }
+}
+
+#[test]
+fn a_keel_sunk_into_a_floor_goes_on_standing_on_both_its_sides() {
+    // Two faces four degrees off level meet in a keel along z, and both sides of it are sunk in.
+    let points: Vec<Vector> = [-0.1, 0.1]
+        .into_iter()
+        .flat_map(|z| {
+            [
+                Vector::new(0.0, 0.0, z),
+                Vector::new(-0.15, 0.01, z),
+                Vector::new(0.15, 0.01, z),
+                Vector::new(0.0, 0.2, z),
+            ]
+        })
+        .collect();
+    let keel = SharedShape::convex_hull(&points).expect("a keel");
+    let floor = Cuboid::new(Vector::new(2.0, 0.5, 2.0));
+    let mut from_above: ContactManifold<(), ()> = ContactManifold::new();
+    let mut from_below: ContactManifold<(), ()> = ContactManifold::new();
+    for (step, tilt) in [0.01_f32, -0.01, 0.01, -0.01].into_iter().enumerate() {
+        let pose = Pose::from_parts(
+            Vector::new(0.0, 0.485, 0.0),
+            Rotation::from_rotation_z(tilt),
+        );
+        contact_manifold_pfm_pfm_shapes(&pose, &floor, &*keel, None, None, 0.02, &mut from_above);
+        contact_manifold_pfm_pfm_shapes(
+            &pose.inverse(),
+            &*keel,
+            &floor,
+            None,
+            None,
+            0.02,
+            &mut from_below,
+        );
+        if step == 0 {
+            continue;
+        }
+        let held: [Vec<Vector>; 2] = [
+            from_above
+                .points
+                .iter()
+                .filter(|p| p.dist < 0.0)
+                .map(|p| p.local_p2)
+                .collect(),
+            from_below
+                .points
+                .iter()
+                .filter(|p| p.dist < 0.0)
+                .map(|p| p.local_p1)
+                .collect(),
+        ];
+        for (named, held) in ["the floor and the keel", "the keel and the floor"]
+            .iter()
+            .zip(held)
+        {
+            assert!(
+                held.iter().any(|p| p.x < -0.1) && held.iter().any(|p| p.x > 0.1),
+                "{named}, step {step}: held at {held:?}"
+            );
+        }
+    }
+    // Lifted out, it is held nowhere.
+    let clear = Pose::from_parts(Vector::new(0.0, 0.6, 0.0), Rotation::IDENTITY);
+    contact_manifold_pfm_pfm_shapes(&clear, &floor, &*keel, None, None, 0.02, &mut from_above);
+    assert!(from_above.points.iter().all(|p| p.dist >= 0.0));
 }
