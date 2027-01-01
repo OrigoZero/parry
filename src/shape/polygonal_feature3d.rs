@@ -73,6 +73,22 @@ impl PolygonalFeature {
         }
     }
 
+    /// Is `point` over this face, seen along `dir`? An edge or a vertex is under no point.
+    pub fn covers(&self, point: Vector, dir: Vector) -> bool {
+        let vertices = &self.vertices[..self.num_vertices];
+        if vertices.len() < 3 {
+            return false;
+        }
+        let (mut left, mut right) = (false, false);
+        for (i, a) in vertices.iter().enumerate() {
+            let b = vertices[(i + 1) % vertices.len()];
+            let side = (b - *a).cross(point - *a).dot(dir);
+            left |= side > 0.0;
+            right |= side < 0.0;
+        }
+        left != right
+    }
+
     /// Computes all the contacts between two polygonal features.
     #[cfg(feature = "alloc")]
     pub fn contacts<ManifoldData, ContactData: Default + Copy>(

@@ -128,8 +128,9 @@ pub fn contact_manifold_pfm_pfm<'a, ManifoldData, ContactData, S1, S2>(
 
             // A polyhedron sunk into the other shape across the edge of two of its faces
             // stands on vertices of both, and the face that answers for it in one step is
-            // the one that lifts out of the next. What held it a step ago and is still
-            // sunk in goes on holding it.
+            // the one that lifts out of the next. What held it a step ago, is still sunk in
+            // and is still over the face that bears it goes on holding it.
+            #[cfg(feature = "dim3")]
             if (pfm1.is_convex_polyhedron() || pfm2.is_convex_polyhedron())
                 && border_radius1 == 0.0
                 && border_radius2 == 0.0
@@ -146,14 +147,18 @@ pub fn contact_manifold_pfm_pfm<'a, ManifoldData, ContactData, S1, S2>(
                         })
                     {
                         let mut kept = *old;
-                        if pfm2.is_convex_polyhedron() {
+                        let borne = if pfm2.is_convex_polyhedron() {
                             kept.local_p1 = at2 - local_n1 * dist;
+                            feature1.covers(kept.local_p1, local_n1)
                         } else {
                             kept.local_p2 =
                                 pos12.inverse_transform_point(old.local_p1 + local_n1 * dist);
+                            feature2.covers(kept.local_p2, local_n2)
+                        };
+                        if borne {
+                            kept.dist = dist;
+                            manifold.points.push(kept);
                         }
-                        kept.dist = dist;
-                        manifold.points.push(kept);
                     }
                 }
             }

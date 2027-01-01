@@ -156,3 +156,65 @@ fn a_keel_sunk_into_a_floor_goes_on_standing_on_both_its_sides() {
     contact_manifold_pfm_pfm_shapes(&clear, &floor, &*keel, None, None, 0.02, &mut from_above);
     assert!(from_above.points.iter().all(|p| p.dist >= 0.0));
 }
+
+#[test]
+fn a_hull_sliding_off_a_table_is_held_by_nothing_past_its_edge() {
+    let half = 1.0_f32;
+    let prediction = 0.02;
+    let table = Cuboid::new(Vector::new(half, 0.5, half));
+    let mut draw = Draw(0x9e37_79b9_7f4a_7c15);
+    for case in 0..400 {
+        // A kite lying flat, sunk 2 mm in, its corner over the edge first.
+        let corner = draw.within(0.03, 0.25);
+        let points: Vec<Vector> = [-0.05_f32, 0.05]
+            .into_iter()
+            .flat_map(|y| {
+                [
+                    Vector::new(corner, y, 0.0),
+                    Vector::new(0.0, y, 0.25),
+                    Vector::new(-0.25, y, 0.0),
+                    Vector::new(0.0, y, -0.25),
+                ]
+            })
+            .collect();
+        let kite = SharedShape::convex_hull(&points).expect("a kite");
+        let speed = draw.within(0.05, 1.5);
+        let mut x = half - corner - draw.within(0.1, 0.15);
+        let mut from_above: ContactManifold<(), ()> = ContactManifold::new();
+        let mut from_below: ContactManifold<(), ()> = ContactManifold::new();
+        while x < half + 0.2 {
+            let pose = Pose::from_parts(Vector::new(x, 0.548, 0.0), Rotation::IDENTITY);
+            contact_manifold_pfm_pfm_shapes(
+                &pose,
+                &table,
+                &*kite,
+                None,
+                None,
+                prediction,
+                &mut from_above,
+            );
+            contact_manifold_pfm_pfm_shapes(
+                &pose.inverse(),
+                &*kite,
+                &table,
+                None,
+                None,
+                prediction,
+                &mut from_below,
+            );
+            let held = from_above
+                .points
+                .iter()
+                .map(|p| (p.dist, p.local_p2))
+                .chain(from_below.points.iter().map(|p| (p.dist, p.local_p1)));
+            for (dist, on_kite) in held {
+                let past = (pose * on_kite).x - half;
+                assert!(
+                    dist >= 0.0 || past < 1.0e-3,
+                    "case {case}, at {speed} m/s: held {past} m past the edge"
+                );
+            }
+            x += speed / 60.0;
+        }
+    }
+}
