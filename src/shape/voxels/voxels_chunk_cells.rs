@@ -1,6 +1,7 @@
 use super::voxels_chunk::{VoxelsChunk, VoxelsChunkHeader};
 use super::{VoxelsMoments, INTERIOR_FACE_MASK};
-use crate::math::{IVector, IVectorExt, Vector, DIM};
+use crate::bounding_volume::Aabb;
+use crate::math::{ivect_to_vect, IVector, IVectorExt, Int, Vector, DIM};
 use crate::partitioning::{Bvh, BvhBuildStrategy};
 use crate::shape::{VoxelState, Voxels};
 use crate::utils::hashmap::{Entry, HashMap};
@@ -24,13 +25,13 @@ impl Default for VoxelsChunkCells {
     }
 }
 
-/// The cells of a chunk whose coordinate along axis `k` is zero.
-const fn low_face(k: usize) -> VoxelsChunkCells {
+/// The cells of a chunk whose coordinate along axis `k` is `at`.
+const fn layer(k: usize, at: usize) -> VoxelsChunkCells {
     let stride = DIM_LEN.pow(k as u32);
     let mut words = [0; WORDS];
     let mut i = 0;
     while i < VoxelsChunk::VOXELS_PER_CHUNK {
-        if (i / stride) % DIM_LEN == 0 {
+        if (i / stride) % DIM_LEN == at {
             words[i / 64] |= 1 << (i % 64);
         }
         i += 1;
@@ -38,7 +39,18 @@ const fn low_face(k: usize) -> VoxelsChunkCells {
     VoxelsChunkCells(words)
 }
 
-const LOW_FACES: [VoxelsChunkCells; 3] = [low_face(0), low_face(1), low_face(2)];
+const LOW_FACES: [VoxelsChunkCells; 3] = [layer(0, 0), layer(1, 0), layer(2, 0)];
+
+/// The layers of a chunk along each axis, lowest first.
+const LAYERS: [[VoxelsChunkCells; DIM_LEN]; DIM] = {
+    let mut layers = [[VoxelsChunkCells::EMPTY; DIM_LEN]; DIM];
+    let mut i = 0;
+    while i < DIM * DIM_LEN {
+        layers[i / DIM_LEN][i % DIM_LEN] = layer(i / DIM_LEN, i % DIM_LEN);
+        i += 1;
+    }
+    layers
+};
 
 impl VoxelsChunkCells {
     /// The number of voxels a chunk spans along each axis.
@@ -127,8 +139,24 @@ impl VoxelsChunkCells {
         }
     }
 
+    /// The box of the filled voxels of the chunk `chunk_key`, which fills at least one.
+    fn aabb(self, chunk_key: IVector, voxel_size: Vector) -> Aabb {
+        let [mut mins, mut maxs] = VoxelsChunk::keys_bounds(&chunk_key);
+        for (k, layers) in LAYERS.iter().enumerate() {
+            let filled = |layer: &VoxelsChunkCells| !self.and(*layer).is_empty();
+            let low = layers.iter().position(filled).unwrap_or(0);
+            let high = layers.iter().rposition(filled).unwrap_or(DIM_LEN - 1);
+            maxs.ivset(k, mins.ivget(k) + high as Int + 1);
+            mins.ivset(k, mins.ivget(k) + low as Int);
+        }
+        Aabb::new(
+            ivect_to_vect(mins) * voxel_size,
+            ivect_to_vect(maxs) * voxel_size,
+        )
+    }
+
     /// The cells `states` holds filled.
-    fn of_states(states: &[VoxelState; VoxelsChunk::VOXELS_PER_CHUNK]) -> Self {
+    pub(super) fn of_states(states: &[VoxelState; VoxelsChunk::VOXELS_PER_CHUNK]) -> Self {
         let mut out = Self::EMPTY;
         for (word, states) in out.0.iter_mut().zip(states.chunks_exact(64)) {
             for (i, state) in states.iter().enumerate() {
@@ -158,7 +186,7 @@ impl VoxelsChunkCells {
     }
 }
 
-fn beside(key: IVector, k: usize, by: crate::math::Int) -> IVector {
+fn beside(key: IVector, k: usize, by: Int) -> IVector {
     let mut key = key;
     key.ivset(k, key.ivget(k) + by);
     key
@@ -222,7 +250,7 @@ impl Voxels {
             BvhBuildStrategy::Ploc,
             keys.iter()
                 .enumerate()
-                .map(|(id, key)| (id, VoxelsChunk::aabb(key, voxel_size))),
+                .map(|(id, key)| (id, cells[id].aabb(*key, voxel_size))),
         );
         Self {
             chunk_bvh,
@@ -290,11 +318,13 @@ impl Voxels {
 
         let chunk = Self::chunk_of(&mut self.full_chunk, filled, around);
         let len = filled.count();
+        let chunk_id;
         match self.chunk_headers.entry(chunk_key) {
             Entry::Occupied(mut entry) => {
                 let header = entry.get_mut();
                 header.len = len;
                 self.chunks[header.id] = chunk;
+                chunk_id = header.id;
             }
             Entry::Vacant(entry) => {
                 let id = self.free_chunks.pop().unwrap_or(self.chunks.len());
@@ -305,12 +335,22 @@ impl Voxels {
                     self.chunks[id] = chunk;
                     self.chunk_keys[id] = chunk_key;
                 }
-                self.chunk_bvh
-                    .insert(VoxelsChunk::aabb(&chunk_key, self.voxel_size), id as u32);
                 let _ = entry.insert(VoxelsChunkHeader { id, len });
+                chunk_id = id;
             }
         }
+        self.bound_chunk(chunk_key, chunk_id, filled);
         true
+    }
+
+    /// Brings the bounds the hierarchy of storage chunks holds of the chunk `chunk_key`, stored
+    /// at `id`, to those of the cells `filled` it fills.
+    pub(super) fn bound_chunk(&mut self, chunk_key: IVector, id: usize, filled: VoxelsChunkCells) {
+        let aabb = filled.aabb(chunk_key, self.voxel_size);
+        let held = self.chunk_bvh.leaf_node(id as u32).map(|leaf| leaf.aabb());
+        if held != Some(aabb) {
+            self.chunk_bvh.insert(aabb, id as u32);
+        }
     }
 
     /// The storage of a chunk that fills `filled`: the one chunk every chunk buried on all

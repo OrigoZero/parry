@@ -93,6 +93,12 @@ fn chunk_edits_leave_the_shape_its_voxels_build() {
         assert_eq!(states(&edited), states(&built), "round {round}");
         if !filled.is_empty() {
             assert_eq!(edited.domain(), built.domain(), "round {round}");
+            let on = |k: usize| filled.iter().map(move |at| at[k]);
+            let low = [0, 1, 2].map(|k| on(k).min().unwrap() as f32 * 0.5);
+            let high = [0, 1, 2].map(|k| (on(k).max().unwrap() + 1) as f32 * 0.5);
+            let bounds = edited.local_aabb();
+            assert_eq!(bounds.mins, Vector::from(low), "round {round}");
+            assert_eq!(bounds.maxs, Vector::from(high), "round {round}");
         }
         assert_eq!(edited.num_voxels(), filled.len(), "round {round}");
         assert_eq!(
@@ -121,8 +127,15 @@ fn a_voxel_set_after_chunk_edits_agrees_with_the_chunks() {
     assert!(!voxels.set_chunk_cells(IVector::ZERO, cells));
     assert!(voxels.set_chunk_cells(IVector::ZERO, VoxelsChunkCells::EMPTY));
     assert_eq!(voxels.voxels().count(), 0);
+    assert_eq!(voxels.local_aabb().mins, Vector::ZERO);
+    assert_eq!(voxels.local_aabb().maxs, Vector::ZERO);
     voxels.set_voxel(IVector::new(1, 1, 1), true);
     assert_eq!(voxels.voxels().count(), 1);
+    voxels.set_voxel(IVector::new(2, 1, 6), true);
+    assert_eq!(voxels.local_aabb().mins, Vector::ONE);
+    assert_eq!(voxels.local_aabb().maxs, Vector::new(3.0, 2.0, 7.0));
+    voxels.set_voxel(IVector::new(1, 1, 1), false);
+    assert_eq!(voxels.local_aabb().mins, Vector::new(2.0, 1.0, 6.0));
 }
 
 #[test]

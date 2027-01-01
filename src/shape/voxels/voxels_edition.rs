@@ -1,7 +1,7 @@
 use crate::bounding_volume::Aabb;
 use crate::math::{IVector, IVectorExt, Vector, DIM};
 use crate::shape::voxels::voxels_chunk::{VoxelsChunk, VoxelsChunkHeader};
-use crate::shape::{VoxelState, Voxels};
+use crate::shape::{VoxelState, Voxels, VoxelsChunkCells};
 use crate::utils::hashmap::Entry;
 use alloc::{sync::Arc, vec};
 
@@ -133,8 +133,6 @@ impl Voxels {
             });
 
             self.chunk_keys[id] = chunk_key;
-            self.chunk_bvh
-                .insert(VoxelsChunk::aabb(&chunk_key, self.voxel_size), id as u32);
             VoxelsChunkHeader { id, len: 0 }
         });
         let chunk_id = chunk_header.id;
@@ -157,6 +155,9 @@ impl Voxels {
 
             if can_remove_chunk {
                 self.remove_chunk(chunk_key);
+            } else {
+                let filled = VoxelsChunkCells::of_states(&self.chunks[chunk_id].states);
+                self.bound_chunk(chunk_key, chunk_id, filled);
             }
         }
 
