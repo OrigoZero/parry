@@ -20,6 +20,8 @@ pub use self::contact_shape_shape::contact;
 pub use self::contact_support_map_support_map::{
     contact_support_map_support_map, contact_support_map_support_map_with_params,
 };
+#[cfg(feature = "alloc")]
+pub use self::contact_voxels_shape::{contact_shape_voxels, contact_voxels_shape};
 
 mod contact;
 mod contact_ball_ball;
@@ -33,3 +35,5 @@ mod contact_heightfield_shape;
 mod contact_shape_shape;
 #[cfg(feature = "alloc")]
 mod contact_support_map_support_map;
+#[cfg(feature = "alloc")]
+mod contact_voxels_shape;

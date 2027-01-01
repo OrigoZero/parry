@@ -17,6 +17,8 @@ pub use self::distance_segment_segment::distance_segment_segment;
 pub use self::distance_support_map_support_map::{
     distance_support_map_support_map, distance_support_map_support_map_with_params,
 };
+#[cfg(feature = "alloc")]
+pub use self::distance_voxels_shape::{distance_shape_voxels, distance_voxels_shape};
 
 mod distance;
 mod distance_ball_ball;
@@ -27,3 +29,5 @@ mod distance_cuboid_cuboid;
 mod distance_halfspace_support_map;
 mod distance_segment_segment;
 mod distance_support_map_support_map;
+#[cfg(feature = "alloc")]
+mod distance_voxels_shape;

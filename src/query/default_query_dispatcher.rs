@@ -276,6 +276,14 @@ impl QueryDispatcher for DefaultQueryDispatcher {
                 return Ok(query::details::distance_shape_composite_shape(
                     self, pos12, shape1, c2,
                 ));
+            } else if let Some(v1) = shape1.as_voxels() {
+                return Ok(query::details::distance_voxels_shape(
+                    self, pos12, v1, shape2,
+                ));
+            } else if let Some(v2) = shape2.as_voxels() {
+                return Ok(query::details::distance_shape_voxels(
+                    self, pos12, shape1, v2,
+                ));
             }
 
             Err(Unsupported)
@@ -339,6 +347,14 @@ impl QueryDispatcher for DefaultQueryDispatcher {
             } else if let Some(c2) = shape2.as_composite_shape() {
                 return Ok(query::details::contact_shape_composite_shape(
                     self, pos12, shape1, c2, prediction,
+                ));
+            } else if let Some(v1) = shape1.as_voxels() {
+                return Ok(query::details::contact_voxels_shape(
+                    self, pos12, v1, shape2, prediction,
+                ));
+            } else if let Some(v2) = shape2.as_voxels() {
+                return Ok(query::details::contact_shape_voxels(
+                    self, pos12, shape1, v2, prediction,
                 ));
             }
 
