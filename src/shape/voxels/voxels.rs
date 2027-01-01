@@ -689,8 +689,8 @@ impl Voxels {
     /// The semi-open range of grid coordinates covered by this voxel shape.
     ///
     /// Returns `[mins, maxs]` where the domain is the semi-open interval `[mins, maxs)`,
-    /// meaning `mins` is included but `maxs` is excluded. This provides conservative bounds
-    /// on the range of voxel grid coordinates that might be filled.
+    /// meaning `mins` is included but `maxs` is excluded. It is the smallest range that holds
+    /// every filled voxel.
     ///
     /// This is useful for:
     /// - Determining the spatial extent of the voxel shape
@@ -711,8 +711,7 @@ impl Voxels {
     ///
     /// let [mins, maxs] = voxels.domain();
     /// assert_eq!(mins, IVector::new(0, 0, 0));
-    /// // Domain is conservative and chunk-aligned
-    /// assert!(maxs.x > 2 && maxs.y > 3 && maxs.z > 1);
+    /// assert_eq!(maxs, IVector::new(3, 4, 2));
     ///
     /// // Iterate through filled voxels (more efficient than iterating domain)
     /// for voxel in voxels.voxels() {
