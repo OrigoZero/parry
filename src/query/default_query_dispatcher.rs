@@ -656,6 +656,26 @@ where
         }
 
         match (shape1.shape_type(), shape2.shape_type()) {
+            (ShapeType::Voxels, ShapeType::Voxels) => contact_manifolds_voxels_voxels_shapes(
+                self, pos12, shape1, shape2, prediction, manifolds, workspace,
+            ),
+            (ShapeType::Voxels, ShapeType::Ball) | (ShapeType::Ball, ShapeType::Voxels) => {
+                contact_manifolds_voxels_ball_shapes(pos12, shape1, shape2, prediction, manifolds)
+            }
+            (ShapeType::Voxels, _) | (_, ShapeType::Voxels) => {
+                let in_parts = |composite: Option<_>, shape: &dyn Shape| {
+                    composite.is_some() || shape.as_heightfield().is_some()
+                };
+                if in_parts(composite1, shape1) || in_parts(composite2, shape2) {
+                    contact_manifolds_voxels_composite_shape_shapes(
+                        self, pos12, shape1, shape2, prediction, manifolds, workspace,
+                    )
+                } else {
+                    contact_manifolds_voxels_shape_shapes(
+                        self, pos12, shape1, shape2, prediction, manifolds, workspace,
+                    )
+                }
+            }
             (ShapeType::TriMesh, _) | (_, ShapeType::TriMesh) => {
                 contact_manifolds_trimesh_shape_shapes(
                     self, pos12, shape1, shape2, prediction, manifolds, workspace,
@@ -697,23 +717,6 @@ where
                     contact_manifolds_heightfield_shape_shapes(
                         self, pos12, shape1, shape2, prediction, manifolds, workspace,
                     );
-                }
-            }
-            (ShapeType::Voxels, ShapeType::Voxels) => contact_manifolds_voxels_voxels_shapes(
-                self, pos12, shape1, shape2, prediction, manifolds, workspace,
-            ),
-            (ShapeType::Voxels, ShapeType::Ball) | (ShapeType::Ball, ShapeType::Voxels) => {
-                contact_manifolds_voxels_ball_shapes(pos12, shape1, shape2, prediction, manifolds)
-            }
-            (ShapeType::Voxels, _) | (_, ShapeType::Voxels) => {
-                if composite1.is_some() || composite2.is_some() {
-                    contact_manifolds_voxels_composite_shape_shapes(
-                        self, pos12, shape1, shape2, prediction, manifolds, workspace,
-                    )
-                } else {
-                    contact_manifolds_voxels_shape_shapes(
-                        self, pos12, shape1, shape2, prediction, manifolds, workspace,
-                    )
                 }
             }
             _ => {
