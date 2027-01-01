@@ -1,5 +1,5 @@
 //! Sweep time-of-impact against composite shapes (meshes, polylines, heightfields,
-//! compounds): the composite is assumed stationary, its acceleration structure is queried
+//! voxels, compounds): the composite is assumed stationary, its acceleration structure is queried
 //! with the swept bounds of the moving shape, and each candidate element runs the convex
 //! TOI with a fallback sphere when the element reports an initial overlap.
 
@@ -7,8 +7,8 @@ use super::sweep::Sweep;
 use super::sweep_toi::{sweep_time_of_impact, SweepToiOutput, SweepToiStatus};
 use super::toi_proxy::ToiProxy;
 use crate::bounding_volume::BoundingVolume;
-use crate::math::{Pose, Real, Vector};
-use crate::shape::{Shape, TypedShape};
+use crate::math::{Pose, Real, Vector, VectorExt, DIM};
+use crate::shape::{Shape, TypedShape, VoxelData, VoxelType, Voxels};
 
 #[cfg(feature = "dim2")]
 use crate::shape::{PolylineFlags, Segment};
@@ -21,8 +21,7 @@ use crate::shape::{TriMeshFlags, Triangle, TrianglePseudoNormals};
 pub const CORE_FRACTION: Real = 0.25;
 
 /// How far, as one minus the cosine of the angle between them, a hit's normal may lie from the
-/// normal its triangle's normal cone gives it and still count as inside the cone.
-#[cfg(feature = "dim3")]
+/// normal its element's normal cone gives it and still count as inside the cone.
 const INTERNAL_EDGE_ANGLE_TOLERANCE: Real = 1.0e-4;
 
 /// Parameters describing the fast (moving) shape for a composite TOI query.
@@ -42,7 +41,6 @@ pub struct SweepCompositeFastShape<'a, 'b> {
 struct CompositeToiContext<'a, 'b> {
     fast: SweepCompositeFastShape<'a, 'b>,
     // Pose of the composite, whose local frame the element normal constraints are stated in.
-    #[cfg_attr(feature = "dim2", allow(dead_code))]
     composite_pose: Pose,
     // Centroid of the moving shape at the sweep endpoints, in the composite’s local frame.
     local_centroid1: Vector,
@@ -85,7 +83,7 @@ impl CompositeToiContext<'_, '_> {
             return;
         };
         if let Some(constraints) = constraints {
-            if self.is_internal_edge_hit(triangle, &constraints, &output) {
+            if self.is_internal_edge_hit(&constraints, &output) {
                 return;
             }
         }
@@ -93,13 +91,11 @@ impl CompositeToiContext<'_, '_> {
         self.best = Some(output);
     }
 
-    /// Whether `output`, a hit on `triangle`, is met along a normal outside the triangle's
-    /// normal cone while the moving shape's centroid, measured along the normal the cone gives
-    /// it from the triangle's plane, stands within a linear slop of where it started.
+    /// Whether `output`, a hit on a triangle, is met along a normal outside the triangle's
+    /// normal cone while the moving shape comes no nearer along the normal the cone gives it.
     #[cfg(feature = "dim3")]
     fn is_internal_edge_hit(
         &self,
-        triangle: &Triangle,
         constraints: &TrianglePseudoNormals,
         output: &SweepToiOutput,
     ) -> bool {
@@ -113,6 +109,48 @@ impl CompositeToiContext<'_, '_> {
         let Some(corrected) = corrected.try_normalize() else {
             return false;
         };
+        self.comes_no_nearer(local_normal, corrected, output)
+    }
+
+    /// Like [`Self::toi_against_element`], for a voxel whose filled neighbours continue its
+    /// surface: a hit whose normal leans over a face a neighbour covers is met along the edge
+    /// the two share, and is passed over as [`Self::toi_against_triangle`] does.
+    fn toi_against_voxel(&mut self, voxels: &Voxels, voxel: &VoxelData, element_sweep: &Sweep) {
+        let aabb = voxels.voxel_aabb(voxel.grid_coords);
+        let proxy = ToiProxy::from_array(aabb.vertices(), 0.0);
+        let Some(output) = self.element_hit(&proxy, element_sweep) else {
+            return;
+        };
+        let local_normal = self.composite_pose.rotation.inverse() * output.normal;
+        if let Some(local_normal) = local_normal.try_normalize() {
+            let mut corrected = local_normal;
+            for axis in 0..DIM {
+                if voxel.state.is_face_covered(axis, corrected.vget(axis) > 0.0) {
+                    corrected.vset(axis, 0.0);
+                }
+            }
+            let inside = match corrected.try_normalize() {
+                Some(corrected) => self.comes_no_nearer(local_normal, corrected, &output),
+                // The voxel's neighbours cover every face the normal leans over.
+                None => true,
+            };
+            if inside {
+                return;
+            }
+        }
+        self.max_fraction = output.fraction;
+        self.best = Some(output);
+    }
+
+    /// Whether `corrected` lies apart from the hit's `local_normal`, and the moving shape's
+    /// centroid at the hit stands, along `corrected`, within a linear slop of where it started
+    /// or farther.
+    fn comes_no_nearer(
+        &self,
+        local_normal: Vector,
+        corrected: Vector,
+        output: &SweepToiOutput,
+    ) -> bool {
         if corrected.dot(local_normal) >= 1.0 - INTERNAL_EDGE_ANGLE_TOLERANCE {
             return false;
         }
@@ -122,9 +160,7 @@ impl CompositeToiContext<'_, '_> {
                 .transform_at(output.fraction)
                 .transform_point(self.fast.local_centroid),
         );
-        let start = corrected.dot(self.local_centroid1 - triangle.a);
-        let at_hit = corrected.dot(centroid_at_hit - triangle.a);
-        at_hit >= start - self.linear_slop
+        corrected.dot(centroid_at_hit - self.local_centroid1) >= -self.linear_slop
     }
 
     /// The earliest hit of the moving shape on one composite element before `max_fraction`,
@@ -221,7 +257,7 @@ impl CompositeToiContext<'_, '_> {
 /// shape.
 ///
 /// Returns `None` if `composite` is not a supported composite shape (triangle mesh,
-/// polyline, heightfield, or compound). When supported but nothing is hit, the returned
+/// polyline, heightfield, voxels, or compound). When supported but nothing is hit, the returned
 /// output has status [`SweepToiStatus::Separated`] and `fraction == max_fraction`.
 ///
 /// `one_sided` enables the “started behind / finished in front” early-outs; it
@@ -337,6 +373,12 @@ pub fn sweep_time_of_impact_composite(
                     context.toi_against_triangle(triangle, constraints, &composite_sweep);
                 }
             });
+        }
+        TypedShape::Voxels(voxels) => {
+            let in_reach = voxels.voxels_intersecting_local_aabb(&local_aabb);
+            for voxel in in_reach.filter(|v| v.state.voxel_type() != VoxelType::Interior) {
+                context.toi_against_voxel(voxels, &voxel, &composite_sweep);
+            }
         }
         TypedShape::Compound(compound) => {
             for child_id in compound.bvh().intersect_aabb(&local_aabb) {
