@@ -126,6 +126,38 @@ pub fn contact_manifold_pfm_pfm<'a, ManifoldData, ContactData, S1, S2>(
                 manifold.points.push(contact);
             }
 
+            // A polyhedron sunk into the other shape across the edge of two of its faces
+            // stands on vertices of both, and the face that answers for it in one step is
+            // the one that lifts out of the next. What held it a step ago and is still
+            // sunk in goes on holding it.
+            if (pfm1.is_convex_polyhedron() || pfm2.is_convex_polyhedron())
+                && border_radius1 == 0.0
+                && border_radius2 == 0.0
+            {
+                let found = manifold.points.len();
+                for old in &old_manifold_points {
+                    let at2 = pos12 * old.local_p2;
+                    let dist = (at2 - old.local_p1).dot(local_n1);
+                    let slid = at2 - old.local_p1 - local_n1 * dist;
+                    if dist < 0.0
+                        && slid.length_squared() < prediction * prediction
+                        && manifold.points[..found].iter().all(|p| {
+                            (p.local_p2 - old.local_p2).length_squared() > prediction * prediction
+                        })
+                    {
+                        let mut kept = *old;
+                        if pfm2.is_convex_polyhedron() {
+                            kept.local_p1 = at2 - local_n1 * dist;
+                        } else {
+                            kept.local_p2 =
+                                pos12.inverse_transform_point(old.local_p1 + local_n1 * dist);
+                        }
+                        kept.dist = dist;
+                        manifold.points.push(kept);
+                    }
+                }
+            }
+
             if normal_constraints1.is_some() || normal_constraints2.is_some() {
                 // HACK: some normal correction can lead to very incorrect penetration
                 //       depth, e.g., if the other object extends very far toward that direction.
