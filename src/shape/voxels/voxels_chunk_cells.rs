@@ -264,6 +264,13 @@ impl Voxels {
         }
     }
 
+    /// The keys of the storage chunks that hold this shape's voxels, each once, in no set order.
+    ///
+    /// With [`Self::chunk_cells`], the whole shape is read a chunk at a time.
+    pub fn chunk_keys(&self) -> impl Iterator<Item = IVector> + '_ {
+        self.chunk_headers.keys().copied()
+    }
+
     /// The cells of the storage chunk `chunk_key` this shape fills.
     pub fn chunk_cells(&self, chunk_key: IVector) -> VoxelsChunkCells {
         self.chunk_headers
