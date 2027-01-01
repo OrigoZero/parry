@@ -3,7 +3,7 @@ use crate::math::{IVector, IVectorExt, Vector, DIM};
 use crate::shape::voxels::voxels_chunk::{VoxelsChunk, VoxelsChunkHeader};
 use crate::shape::{VoxelState, Voxels};
 use crate::utils::hashmap::Entry;
-use alloc::vec;
+use alloc::{sync::Arc, vec};
 
 impl Voxels {
     /// Sets the size of each voxel along each local coordinate axis.
@@ -127,7 +127,7 @@ impl Voxels {
 
         let chunk_header = header_entry.or_insert_with(|| {
             let id = self.free_chunks.pop().unwrap_or_else(|| {
-                self.chunks.push(VoxelsChunk::default());
+                self.chunks.push(Arc::new(VoxelsChunk::default()));
                 self.chunk_keys.push(chunk_key);
                 self.chunks.len() - 1
             });
@@ -143,6 +143,7 @@ impl Voxels {
         let new_is_empty = !is_filled;
 
         if prev.is_empty() ^ new_is_empty {
+            self.moments.add_voxel(key, is_filled);
             let can_remove_chunk = if new_is_empty {
                 chunk_header.len -= 1;
                 chunk_header.len == 0
@@ -151,19 +152,11 @@ impl Voxels {
                 false
             };
 
-            self.chunks[chunk_id].states[id_in_chunk] =
-                self.update_neighbors_state(key, new_is_empty);
+            let new_state = self.update_neighbors_state(key, new_is_empty);
+            Arc::make_mut(&mut self.chunks[chunk_id]).states[id_in_chunk] = new_state;
 
             if can_remove_chunk {
-                self.chunk_bvh.remove(chunk_id as u32);
-
-                #[cfg(feature = "enhanced-determinism")]
-                let _ = self.chunk_headers.swap_remove(&chunk_key);
-                #[cfg(not(feature = "enhanced-determinism"))]
-                let _ = self.chunk_headers.remove(&chunk_key);
-
-                self.free_chunks.push(chunk_id);
-                self.chunk_keys[chunk_id] = VoxelsChunk::INVALID_CHUNK_KEY;
+                self.remove_chunk(chunk_key);
             }
         }
 

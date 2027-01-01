@@ -1,5 +1,6 @@
 use super::{Voxels, VoxelsChunk, VoxelsChunkHeader};
 use crate::math::IVector;
+use alloc::sync::Arc;
 
 impl Voxels {
     // TODO: support a crate like get_size2 (will require support on nalgebra too)?
@@ -18,9 +19,20 @@ impl Voxels {
             chunks,
             free_chunks,
             chunk_keys,
+            full_chunk,
+            moments: _,
             voxel_size: _,
         } = self;
-        chunks.capacity() * size_of::<VoxelsChunk>()
+        // The chunks filled and surrounded on all sides share one storage, and an unused slot
+        // holds an empty one.
+        let shared = |chunk: &&Arc<VoxelsChunk>| {
+            full_chunk
+                .as_ref()
+                .is_some_and(|full| Arc::ptr_eq(full, chunk))
+        };
+        let own = chunks.iter().filter(|chunk| !shared(chunk)).count();
+        chunks.capacity() * size_of::<Arc<VoxelsChunk>>()
+            + (own + full_chunk.is_some() as usize) * size_of::<VoxelsChunk>()
             + free_chunks.capacity() * size_of::<usize>()
             + chunk_keys.capacity() * size_of::<IVector>()
             + chunk_headers.capacity() * (size_of::<VoxelsChunkHeader>() + size_of::<IVector>())
