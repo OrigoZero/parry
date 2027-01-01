@@ -135,7 +135,7 @@ impl MassProperties {
     /// # Performance Considerations
     ///
     /// - **Sparse storage** (v0.25.0+): Only filled voxels consume memory
-    /// - **Computation time**: O(n) where n = number of filled voxels
+    /// - **Computation time**: O(1), from sums the grid keeps as voxels are filled and emptied
     /// - **For large grids**: Prefer coarser voxel sizes when possible
     /// - **Memory usage**: Each voxel stores position and state
     /// - **Alternative**: For static shapes, consider using triangle meshes
@@ -172,31 +172,29 @@ impl MassProperties {
     /// - `from_trimesh()`: Alternative for precise shapes
     /// - `from_compound()`: Combine multiple shapes efficiently
     pub fn from_voxels(density: Real, voxels: &Voxels) -> Self {
-        let mut com = Vector::ZERO;
-        let mut num_not_empty = 0;
+        let (moments, voxel_size) = (voxels.moments(), voxels.voxel_size());
+        let count = moments.count() as Real;
+        if count == 0.0 {
+            return Self::default();
+        }
+        let block_ref_mprops = MassProperties::from_cuboid(density, voxel_size / 2.0);
+        let mass = block_ref_mprops.mass() * count;
+        let com = moments.mean(voxel_size);
+        let spread = |a, b| block_ref_mprops.mass() * moments.spread(voxel_size, a, b);
+        let own = block_ref_mprops.construct_shifted_inertia_matrix(Vector::ZERO) * count;
+
         #[cfg(feature = "dim2")]
-        let mut angular_inertia = 0.0;
+        let angular_inertia = own + spread(0, 0) + spread(1, 1);
         #[cfg(feature = "dim3")]
-        let mut angular_inertia = Matrix::ZERO;
-        let block_ref_mprops = MassProperties::from_cuboid(density, voxels.voxel_size() / 2.0);
-
-        for vox in voxels.voxels() {
-            if !vox.state.is_empty() {
-                com += vox.center;
-                num_not_empty += 1;
-            }
-        }
-
-        com /= num_not_empty as Real;
-
-        for vox in voxels.voxels() {
-            if !vox.state.is_empty() {
-                angular_inertia +=
-                    block_ref_mprops.construct_shifted_inertia_matrix(vox.center - com);
-            }
-        }
-
-        let mass = block_ref_mprops.mass() * num_not_empty as Real;
+        let angular_inertia = {
+            let (xx, yy, zz) = (spread(0, 0), spread(1, 1), spread(2, 2));
+            let (xy, xz, yz) = (spread(0, 1), spread(0, 2), spread(1, 2));
+            own + Matrix::from_cols(
+                Vector::new(yy + zz, -xy, -xz),
+                Vector::new(-xy, xx + zz, -yz),
+                Vector::new(-xz, -yz, xx + yy),
+            )
+        };
 
         #[cfg(feature = "dim2")]
         return Self::new(com, mass, angular_inertia);

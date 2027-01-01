@@ -1,16 +1,16 @@
 use super::{
-    VoxelIndex, EMPTY_FACE_MASK, FACES_TO_FEATURE_MASKS, FACES_TO_OCTANT_MASKS,
+    VoxelIndex, VoxelsMoments, EMPTY_FACE_MASK, FACES_TO_FEATURE_MASKS, FACES_TO_OCTANT_MASKS,
     FACES_TO_VOXEL_TYPES, INTERIOR_FACE_MASK,
 };
 use crate::bounding_volume::{Aabb, BoundingVolume};
 #[cfg(not(feature = "std"))]
 use crate::math::ComplexField;
 use crate::math::{ivect_to_vect, vect_to_ivect, IVector, Int, Vector};
-use crate::partitioning::{Bvh, BvhBuildStrategy, BvhNode};
+use crate::partitioning::{Bvh, BvhNode};
 use crate::shape::voxels::voxels_chunk::{VoxelsChunk, VoxelsChunkHeader};
-use crate::shape::VoxelsChunkRef;
+use crate::shape::{VoxelsChunkCells, VoxelsChunkRef};
 use crate::utils::hashmap::HashMap;
-use alloc::{vec, vec::Vec};
+use alloc::{sync::Arc, vec, vec::Vec};
 
 /// Categorization of a voxel based on its neighbors.
 ///
@@ -246,6 +246,12 @@ impl VoxelState {
     /// The [`VoxelType`] of this voxel.
     pub const fn voxel_type(self) -> VoxelType {
         FACES_TO_VOXEL_TYPES[self.0 as usize]
+    }
+
+    /// Does a non-empty neighbor cover the face of this voxel along `axis`, on its positive side
+    /// where `positive`?
+    pub(crate) const fn is_face_covered(self, axis: usize, positive: bool) -> bool {
+        self.0 >> (2 * axis + !positive as usize) & 1 != 0
     }
 
     // Bitmask indicating what vertices, edges, or faces of the voxel are "free".
@@ -504,8 +510,12 @@ pub struct Voxels {
     pub(super) chunk_bvh: Bvh,
     pub(super) chunk_headers: HashMap<IVector, VoxelsChunkHeader>,
     pub(super) chunk_keys: Vec<IVector>,
-    pub(super) chunks: Vec<VoxelsChunk>,
+    /// The storage of each chunk. Copies of a shape share the chunks neither has edited since.
+    pub(super) chunks: Vec<Arc<VoxelsChunk>>,
     pub(super) free_chunks: Vec<usize>,
+    /// The storage every chunk filled and surrounded on all sides shares, once there is one.
+    pub(super) full_chunk: Option<Arc<VoxelsChunk>>,
+    pub(super) moments: VoxelsMoments,
     pub(super) voxel_size: Vector,
 }
 
@@ -572,36 +582,19 @@ impl Voxels {
     /// # }
     /// ```
     pub fn new(voxel_size: Vector, grid_coordinates: &[IVector]) -> Self {
-        let mut result = Self {
-            chunk_bvh: Bvh::new(),
-            chunk_headers: HashMap::default(),
-            chunk_keys: vec![],
-            chunks: vec![],
-            free_chunks: vec![],
-            voxel_size,
-        };
+        let mut ids: HashMap<IVector, usize> = HashMap::default();
+        let mut chunks: Vec<(IVector, VoxelsChunkCells)> = vec![];
 
         for vox in grid_coordinates {
             let (chunk_key, id_in_chunk) = Self::chunk_key_and_id_in_chunk(*vox);
-            let chunk_header = result.chunk_headers.entry(chunk_key).or_insert_with(|| {
-                let id = result.chunks.len();
-                result.chunks.push(VoxelsChunk::default());
-                result.chunk_keys.push(chunk_key);
-                VoxelsChunkHeader { id, len: 0 }
+            let id = *ids.entry(chunk_key).or_insert_with(|| {
+                chunks.push((chunk_key, VoxelsChunkCells::EMPTY));
+                chunks.len() - 1
             });
-            chunk_header.len += 1;
-            result.chunks[chunk_header.id].states[id_in_chunk] = VoxelState::INTERIOR;
+            chunks[id].1 .0[id_in_chunk / 64] |= 1 << (id_in_chunk % 64);
         }
 
-        result.chunk_bvh = Bvh::from_iter(
-            BvhBuildStrategy::Ploc,
-            result.chunk_headers.iter().map(|(chunk_key, chunk_id)| {
-                (chunk_id.id, VoxelsChunk::aabb(chunk_key, result.voxel_size))
-            }),
-        );
-
-        result.recompute_all_voxels_states();
-        result
+        Self::from_chunks(voxel_size, chunks)
     }
 
     /// Computes a voxel shape from a set of world-space points.
@@ -682,6 +675,15 @@ impl Voxels {
 
     pub(crate) fn chunk_bvh(&self) -> &Bvh {
         &self.chunk_bvh
+    }
+
+    pub(crate) fn moments(&self) -> &VoxelsMoments {
+        &self.moments
+    }
+
+    /// The number of filled voxels.
+    pub fn num_voxels(&self) -> usize {
+        self.moments.count()
     }
 
     /// The semi-open range of grid coordinates covered by this voxel shape.
