@@ -101,6 +101,20 @@ fn chunk_edits_leave_the_shape_its_voxels_build() {
             assert_eq!(bounds.maxs, Vector::from(high), "round {round}");
         }
         assert_eq!(edited.num_voxels(), filled.len(), "round {round}");
+        let chunks = |voxels: &Voxels| -> BTreeSet<[i32; 3]> {
+            let keys = voxels
+                .chunk_keys()
+                .map(<[i32; 3]>::from)
+                .collect::<Vec<_>>();
+            let once: BTreeSet<_> = keys.iter().copied().collect();
+            assert_eq!(once.len(), keys.len(), "each chunk once, round {round}");
+            once
+        };
+        let holding = filled
+            .iter()
+            .map(|at| Voxels::chunk_key(IVector::from(*at)).into());
+        assert_eq!(chunks(&edited), holding.collect(), "round {round}");
+        assert_eq!(chunks(&edited), chunks(&built), "round {round}");
         assert_eq!(
             edited.mass_properties(2.0),
             built.mass_properties(2.0),
