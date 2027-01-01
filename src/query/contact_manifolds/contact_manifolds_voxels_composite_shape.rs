@@ -110,7 +110,11 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
             let canonical_pose12 = Pose::from_translation(-canonical_center1) * pos12;
 
             let mut detect_hit = |leaf2: u32| {
-                let key = [canon1.workspace_key[0], canon1.workspace_key[1], leaf2];
+                let key = [
+                    canon1.workspace_key[0],
+                    canon1.workspace_key[1],
+                    leaf2 as u64,
+                ];
 
                 // TODO: could we refactor the workspace system between Voxels, HeightField, and CompoundShape?
                 //       (and maybe TriMesh too but it's using a different approach).

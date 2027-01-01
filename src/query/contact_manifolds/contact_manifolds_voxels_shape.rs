@@ -26,11 +26,11 @@ pub(crate) struct VoxelsShapeSubDetector {
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(crate) struct VoxelsWorkspaceKey<const N: usize> {
     #[cfg_attr(feature = "serde-serialize", serde(with = "serde_arrays"))]
-    idx: [u32; N],
+    idx: [u64; N],
 }
 
-impl<const N: usize> From<[u32; N]> for VoxelsWorkspaceKey<N> {
-    fn from(idx: [u32; N]) -> Self {
+impl<const N: usize> From<[u64; N]> for VoxelsWorkspaceKey<N> {
+    fn from(idx: [u64; N]) -> Self {
         Self { idx }
     }
 }
@@ -49,7 +49,10 @@ impl<const N: usize> VoxelsShapeContactManifoldsWorkspace<N> {
     /// The memory its table of sub-detectors allocates.
     pub(crate) fn sub_detectors_heap_memory_size(&self) -> usize {
         // NOTE: if a new field is added to `Self`, adjust this function result.
-        let Self { timestamp: _, sub_detectors } = self;
+        let Self {
+            timestamp: _,
+            sub_detectors,
+        } = self;
         super::contact_manifolds_workspace::hash_table_memory_size(
             sub_detectors.capacity(),
             size_of::<(VoxelsWorkspaceKey<N>, VoxelsShapeSubDetector)>(),
@@ -344,7 +347,10 @@ pub fn contact_manifolds_voxels_shape<ManifoldData, ContactData>(
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct CanonicalVoxelShape {
     pub range: [IVector; 2],
-    pub workspace_key: [u32; 2],
+    /// What tells this canonical shape from every other one of the same voxels: its range, each
+    /// end that reaches the border of the domain named apart from any coordinate. It names the
+    /// same shape after voxels were added or removed elsewhere, whatever that made of the domain.
+    pub workspace_key: [u64; 2],
 }
 
 impl CanonicalVoxelShape {
@@ -357,7 +363,6 @@ impl CanonicalVoxelShape {
         //       detection).
         let mins = voxels.domain()[0] - IVector::splat(1);
         let maxs = voxels.domain()[1];
-        let counts = maxs - mins;
         let mask1 = vox.state.free_faces();
 
         let adjust_canon = |axis: AxisMask, i: usize, key: &mut IVector, val: Int| {
@@ -377,21 +382,36 @@ impl CanonicalVoxelShape {
             adjust_canon(AxisMask::Z_NEG, 2, &mut key_low, mins.z);
         }
 
+        // Each coordinate takes 21 bits. The coordinates of the voxels one shape meets at once are
+        // far closer together than that wraps at.
+        const BITS: u32 = 21;
+        const BORDER: u64 = 1 << (BITS - 1);
+        let workspace_id = |vox: IVector, border: [AxisMask; DIM]| {
+            let mut id = 0;
+            for (k, axis) in border.into_iter().enumerate() {
+                let coord = if mask1.contains(axis) {
+                    vox.ivget(k) as u64 & ((1 << BITS) - 1)
+                } else {
+                    BORDER
+                };
+                id |= coord << (k as u32 * BITS);
+            }
+            id
+        };
         #[cfg(feature = "dim2")]
-        let workspace_id = |vox: IVector| {
-            let local = vox - mins;
-            (local.x + local.y * counts.x) as u32
-        };
-
+        let (low, high) = (
+            [AxisMask::X_NEG, AxisMask::Y_NEG],
+            [AxisMask::X_POS, AxisMask::Y_POS],
+        );
         #[cfg(feature = "dim3")]
-        let workspace_id = |vox: IVector| {
-            let local = vox - mins;
-            (local.x + local.y * counts.x + local.z * counts.x * counts.y) as u32
-        };
+        let (low, high) = (
+            [AxisMask::X_NEG, AxisMask::Y_NEG, AxisMask::Z_NEG],
+            [AxisMask::X_POS, AxisMask::Y_POS, AxisMask::Z_POS],
+        );
 
         Self {
             range: [key_low, key_high],
-            workspace_key: [workspace_id(key_low), workspace_id(key_high)],
+            workspace_key: [workspace_id(key_low, low), workspace_id(key_high, high)],
         }
     }
 
